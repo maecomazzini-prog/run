@@ -327,18 +327,37 @@ function weeklyResults(w){
  const distances=entries.filter(x=>['Corrida','Corrida + Caminhada','Corrida + Fortalecimento'].includes(x.activity)&&x.continuous_run_km!=null).map(x=>Number(x.continuous_run_km));
  return {distance:distances.length?Math.max(...distances):null,days:new Set(entries.map(x=>x.workout_date)).size,entries:entries.length};
 }
+function projectEvolution(points,goal){
+ if(points.length<3||!Number.isFinite(goal)||goal<=0)return null;
+ const start=points[points.length-1];if(Number(start.actual)>=goal)return null;
+ const recent=points.slice(-6),n=recent.length;
+ const mx=recent.reduce((a,p)=>a+Number(p.week_number),0)/n,my=recent.reduce((a,p)=>a+Number(p.actual),0)/n;
+ const den=recent.reduce((a,p)=>a+(Number(p.week_number)-mx)**2,0);
+ const slope=den?recent.reduce((a,p)=>a+(Number(p.week_number)-mx)*(Number(p.actual)-my),0)/den:0;
+ if(!(slope>0))return null;
+ const end=Number(start.week_number)+(goal-Number(start.actual))/slope;
+ if(!Number.isFinite(end)||end-Number(start.week_number)>104)return null;
+ const marks=[...new Set([3.5,5,7.5,10,...(goal>10?[12.5]:[]),goal])].filter(k=>k>Number(start.actual)&&k<=goal).sort((a,b)=>a-b).map(k=>({km:k,week:Number(start.week_number)+(k-Number(start.actual))/slope}));
+ return {start,end,goal,marks};
+}
 function renderEvolution(){
  const el=$('evolutionChart'),review=$('weeklyReview');if(!el||!review)return;
  if(!weeklyTargets.length){$('paceSummary').textContent='Sem referências disponíveis.';el.innerHTML='<div class="empty-chart">Execute o SQL V3.9 para ativar o acompanhamento individual.</div>';review.innerHTML='';return}
  const current=weekForDate(todayISO());renderPace(current);const maxWeek=TOTAL_WEEKS;
  const pts=effectiveTargets().filter(x=>x.week_number<=maxWeek).map(x=>({...x,actual:weeklyResults(x.week_number).distance}));
- const W=800,H=285,L=47,R=18,T=18,B=38;const maxY=Math.max(1,userSettings.distance_goal_km,...pts.map(x=>Number(x.expected_continuous_km)||0),...pts.map(x=>x.actual||0))*1.08;
- const X=w=>L+(w-1)/Math.max(1,maxWeek-1)*(W-L-R),Y=v=>T+(maxY-v)/maxY*(H-T-B);
+ const actualPts=pts.filter(p=>p.actual!==null&&Number.isFinite(Number(p.actual))&&p.week_number<=current);
+ const projection=projectEvolution(actualPts,Number(userSettings.distance_goal_km));
+ const chartEnd=Math.max(maxWeek,projection?Math.ceil(projection.end):maxWeek);
+ const W=800,H=350,L=47,R=42,T=30,B=70;const maxY=Math.max(1,userSettings.distance_goal_km,...pts.map(x=>Number(x.expected_continuous_km)||0),...pts.map(x=>x.actual||0))*1.08;
+ const X=w=>L+(w-1)/Math.max(1,chartEnd-1)*(W-L-R),Y=v=>T+(maxY-v)/maxY*(H-T-B);
  const grid=[0,.25,.5,.75,1].map(t=>{const y=Y(maxY*t);return `<line x1="${L}" x2="${W-R}" y1="${y}" y2="${y}" stroke="#3b4048" stroke-dasharray="3 5"/><text x="${L-8}" y="${y+4}" text-anchor="end" fill="#a5acb7" font-size="12">${fmt(maxY*t)}</text>`}).join('');
  function pathFor(key){let path='',on=false;pts.forEach(p=>{const v=key==='expected'?p.expected_continuous_km:p.actual;if(v===null||v===undefined||key==='actual'&&p.week_number>current){on=false;return}path+=(on?'L':'M')+X(p.week_number).toFixed(1)+','+Y(Number(v)).toFixed(1)+' ';on=true});return path}
- const labels=pts.filter(p=>p.week_number===1||p.week_number%4===0||p.week_number===maxWeek).map(p=>`<text x="${X(p.week_number)}" y="${H-12}" fill="#a5acb7" text-anchor="middle" font-size="11">S${p.week_number}</text>`).join('');
- const marks=pts.filter(p=>p.actual!==null&&p.week_number<=current).map(p=>`<circle cx="${X(p.week_number)}" cy="${Y(p.actual)}" r="4" fill="#c7ff3d"><title>Semana ${p.week_number}: ${fmt(p.actual)} km</title></circle>`).join('');
- el.innerHTML=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Evolução semanal: referência planejada em laranja e desempenho real em verde">${grid}<path d="${pathFor('expected')}" fill="none" stroke="#ff8a24" stroke-width="3" stroke-dasharray="7 5"/><path d="${pathFor('actual')}" fill="none" stroke="#c7ff3d" stroke-width="3"/>${marks}${labels}</svg>`;
+ const labelWeeks=[...new Set([1,...Array.from({length:Math.floor(chartEnd/4)},(_,i)=>(i+1)*4),maxWeek,chartEnd])].sort((a,b)=>a-b);
+ const labels=labelWeeks.map(w=>`<text x="${X(w)}" y="${H-B+17}" fill="#a5acb7" text-anchor="middle" font-size="11">S${w}</text>`).join('');
+ const marks=actualPts.map(p=>`<circle cx="${X(p.week_number)}" cy="${Y(p.actual)}" r="4" fill="#c7ff3d"><title>Semana ${p.week_number}: ${fmt(p.actual)} km</title></circle>`).join('');
+ const projected=projection?`<path d="M${X(projection.start.week_number)},${Y(projection.start.actual)} L${X(projection.end)},${Y(projection.goal)}" fill="none" stroke="#c7ff3d" stroke-width="2.5" stroke-dasharray="7 5"/>`+projection.marks.map((m,i)=>{const x=X(m.week),y=Y(m.km),d=new Date(weekStart(1)+'T12:00:00');d.setDate(d.getDate()+Math.round((m.week-1)*7));const month=d.toLocaleDateString('pt-BR',{month:'short',year:'2-digit'}).replace('.','');const label=fmt(m.km)+' km · '+month;const tx=Math.max(L+45,Math.min(W-R-45,x));return `<line x1="${x}" x2="${x}" y1="${y}" y2="${H-B}" stroke="#c7ff3d" opacity=".65" stroke-dasharray="3 4"/><circle cx="${x}" cy="${y}" r="4" fill="#191c21" stroke="#c7ff3d" stroke-width="2"/><text x="${tx}" y="${y-10}" text-anchor="middle" fill="#c7ff3d" font-size="12" font-weight="600" stroke="#191c21" stroke-width="3" paint-order="stroke">${label}</text><title>${label}</title>`}).join(''):'';
+ const projectionNote=projection?'Projeção linear ilustrativa · não é uma previsão de condicionamento físico.':actualPts.length<3?'Projeção disponível após 3 semanas com registros de corrida contínua.':'Sem tendência positiva projetável ou meta já atingida.';
+ el.innerHTML=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Evolução semanal e projeção matemática">${grid}<path d="${pathFor('expected')}" fill="none" stroke="#ff8a24" stroke-width="3" stroke-dasharray="7 5"/><path d="${pathFor('actual')}" fill="none" stroke="#c7ff3d" stroke-width="3"/>${projected}${marks}${labels}<line x1="${L}" x2="${L+25}" y1="${H-28}" y2="${H-28}" stroke="#c7ff3d" stroke-width="2" stroke-dasharray="6 4"/><text x="${L+32}" y="${H-24}" fill="#a5acb7" font-size="12">Projeção do realizado</text></svg><div class="chart-note">${projectionNote}</div>`;
  const last=Math.min(TOTAL_WEEKS,current-1);if(last<1){review.innerHTML='<p class="sub">A primeira avaliação ficará disponível após o encerramento da semana.</p>';return}
  const target=effectiveTargets().find(x=>x.week_number===last);if(!target){review.innerHTML='';return}
  const result=weeklyResults(last),planned=target.expected_continuous_km===null?null:Number(target.expected_continuous_km),goal=Number(target.expected_workouts);
